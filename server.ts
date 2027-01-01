@@ -34,7 +34,11 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction =
   process.env.NODE_ENV === 'production' ||
-  Boolean(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_PROJECT_ID);
+  Boolean(
+    process.env.RAILWAY_ENVIRONMENT_NAME ||
+      process.env.RAILWAY_PROJECT_ID ||
+      process.env.FLY_APP_NAME,
+  );
 const MAX_HISTORY_SAMPLES = 3600;
 const MAX_ALERT_EVENTS = 250;
 const SAMPLE_INTERVAL_MS = 1000;
