@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Brand & semantic theme palette: Green / Yellow / Red / Orange / Blue */
+  --color-accent-blue: #3B82F6;
+  --color-accent-green: #22C55E;
+  --color-accent-yellow: #EAB308;
+  --color-accent-orange: #F97316;
+  --color-accent-red: #EF4444;
+}
+
+/* Complete dual-theme semantic surface & text tokens (no split-brain overrides) */
+:root {
+  --bg-canvas: #F5F7FB;
+  --bg-sidebar: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #EEF2F7;
+  --bg-toolbar: #F8FAFC;
+  --border-hairline: #DCE3EE;
+  --border-strong: #C3CEDE;
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --chart-grid: rgba(15, 23, 42, 0.08);
+  --chart-axis: #CBD5E1;
+  --chart-text: #475569;
+  --chart-label-bg: #FFFFFF;
+
+  --c-blue: #2563EB;
+  --c-green: #16A34A;
+  --c-yellow: #CA8A04;
+  --c-orange: #EA580C;
+  --c-red: #DC2626;
+}
+
+.dark {
+  --bg-canvas: #080B12;
+  --bg-sidebar: #0B101A;
+  --bg-surface: #0F1522;
+  --bg-elevated: #161F30;
+  --bg-toolbar: #0B101A;
+  --border-hairline: #1E2A3F;
+  --border-strong: #2C3B57;
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-muted: #7B8BA5;
+  --chart-grid: rgba(148, 163, 184, 0.11);
+  --chart-axis: #2C3B57;
+  --chart-text: #7B8BA5;
+  --chart-label-bg: #0F1522;
+
+  --c-blue: #3B82F6;
+  --c-green: #22C55E;
+  --c-yellow: #EAB308;
+  --c-orange: #F97316;
+  --c-red: #EF4444;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "DM Sans", system-ui, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}

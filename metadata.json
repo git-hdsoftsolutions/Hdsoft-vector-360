@@ -1,0 +1,6 @@
+{
+  "name": "Vektor",
+  "description": "Real-time system monitor portal for CPU, memory, storage, and network telemetry with custom alert triggers and historical data export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
