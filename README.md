@@ -96,7 +96,21 @@ NODE_ENV=production npm start
    *(Optional)* Set `MONITOR_LOCAL_HOST=true` if you also want the server to automatically monitor its own Railway container host on startup (otherwise you can toggle **Monitor this server** anytime from the UI).
 4. Once deployed, generate a public Railway domain and connect external machines using `hdsoft-vector-360-agent.mjs`.
 
-Other compatible persistent Node/container hosts include **Render**, **Fly.io**, **DigitalOcean App Platform**, **Docker**, or a **Linux/Windows VPS**.
+Other compatible persistent Node/container hosts include **Fly.io**, **Render**, **DigitalOcean App Platform**, **Docker**, or a **Linux/Windows VPS**.
+
+### Deploying on Fly.io (Volume + Always-On)
+
+`fly.toml` is preconfigured for persistent single-node deployment (`auto_stop_machines = "off"`, `min_machines_running = 1`, `DATA_DIR = "/data"`, and `/api/health`):
+
+1. Create a persistent volume so registered nodes, tokens, and alert rules survive restarts and redeploys:
+   ```bash
+   fly volumes create hdsoft_data --size 1 --region sin
+   ```
+2. Deploy with a single machine (so Fly Proxy does not route half of requests to an empty second machine):
+   ```bash
+   fly deploy --ha=false
+   ```
+   If you already deployed 2 machines with `fly launch`, scale down to 1 machine (`fly scale count 1`) and attach the volume mounted at `/data`.
 
 ---
 

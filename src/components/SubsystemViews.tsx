@@ -247,6 +247,7 @@ export function MemoryView({ latest, history, rules, theme }: MemoryViewProps) {
   const memUsedBytes = useMemo(() => history.map((p) => p.memUsed), [history]);
   const memCachedBytes = useMemo(() => history.map((p) => p.memCached), [history]);
   const memBuffersBytes = useMemo(() => history.map((p) => p.memBuffers), [history]);
+  const memSlabBytes = useMemo(() => history.map((p) => p.memSlab), [history]);
 
   const memThresholds = useMemo<ThresholdLine[]>(
     () =>
@@ -266,8 +267,9 @@ export function MemoryView({ latest, history, rules, theme }: MemoryViewProps) {
     { label: 'Page cache', bytes: latest.memory.cachedBytes, color: c.blue },
     { label: 'Buffers', bytes: latest.memory.buffersBytes, color: c.orange },
     { label: 'Kernel slab', bytes: latest.memory.slabBytes, color: c.red },
-    { label: 'Free', bytes: latest.memory.freeBytes, color: theme === 'light' ? '#CBD5E1' : '#1E2A3F' },
+    { label: 'Free', bytes: latest.memory.freeBytes, color: theme === 'light' ? '#CBD5E1' : '#334155' },
   ];
+  const barTotal = Math.max(1, segments.reduce((sum, s) => sum + Math.max(0, s.bytes), 0));
 
   return (
     <div className="space-y-6">
@@ -286,7 +288,7 @@ export function MemoryView({ latest, history, rules, theme }: MemoryViewProps) {
 
         <div className="flex h-3 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
           {segments.map((seg) => {
-            const pct = Math.max(0, (seg.bytes / total) * 100);
+            const pct = Math.max(0, (seg.bytes / barTotal) * 100);
             if (pct <= 0.2) return null;
             return (
               <div
@@ -346,6 +348,7 @@ export function MemoryView({ latest, history, rules, theme }: MemoryViewProps) {
               { id: 'used-b', label: 'Active used', color: c.yellow, values: memUsedBytes, fillAlpha: 0.14, lineWidth: 1.85 },
               { id: 'cache-b', label: 'Page cache', color: c.blue, values: memCachedBytes, fillAlpha: 0.08, lineWidth: 1.4 },
               { id: 'buf-b', label: 'Buffers', color: c.orange, values: memBuffersBytes, fillAlpha: 0, lineWidth: 1.2 },
+              { id: 'slab-b', label: 'Kernel slab', color: c.red, values: memSlabBytes, fillAlpha: 0, lineWidth: 1.2 },
             ]}
             height={230}
             yMin={0}

@@ -45,7 +45,21 @@ const SAMPLE_INTERVAL_MS = 1000;
 const LOCAL_NODE_ID = 'local';
 const NODE_STALE_MS = 12_000;
 const NODE_OFFLINE_MS = 30_000;
-const STORE_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), '.data'));
+function resolveDefaultStoreDir(): string {
+  if (process.env.DATA_DIR) return path.resolve(process.env.DATA_DIR);
+  if (process.env.RAILWAY_VOLUME_MOUNT_PATH) return path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH);
+  try {
+    if (fs.existsSync('/data')) {
+      fs.accessSync('/data', fs.constants.W_OK);
+      return '/data';
+    }
+  } catch {
+    // /data is not writable; fall back to local .data directory
+  }
+  return path.join(process.cwd(), '.data');
+}
+
+const STORE_DIR = resolveDefaultStoreDir();
 const DB_PATH = process.env.SQLITE_DB_PATH
   ? path.resolve(process.env.SQLITE_DB_PATH)
   : path.join(STORE_DIR, 'hdsoft-vector-360.db');
@@ -584,20 +598,45 @@ function readMemorySnapshot(): MemorySnapshot {
 function readRawIoCounter(): RawIoCounter {
   const diskstats = safeReadText('/proc/diskstats');
   if (diskstats) {
-    let readSectors = 0;
-    let writeSectors = 0;
-    let readOps = 0;
-    let writeOps = 0;
+    let wholeReadSectors = 0;
+    let wholeWriteSectors = 0;
+    let wholeReadOps = 0;
+    let wholeWriteOps = 0;
+    let hasWholeDisk = false;
+    let partReadSectors = 0;
+    let partWriteSectors = 0;
+    let partReadOps = 0;
+    let partWriteOps = 0;
+
     for (const line of diskstats.split('\n')) {
       const parts = line.trim().split(/\s+/);
       if (parts.length < 14) continue;
       const dev = parts[2];
-      if (/^(loop|ram|fd|dm-)/.test(dev)) continue;
-      readOps += Number(parts[3] || 0);
-      readSectors += Number(parts[5] || 0);
-      writeOps += Number(parts[7] || 0);
-      writeSectors += Number(parts[9] || 0);
+      if (/^(loop|ram|fd|dm-|zram)/.test(dev)) continue;
+      const ro = Number(parts[3] || 0);
+      const rs = Number(parts[5] || 0);
+      const wo = Number(parts[7] || 0);
+      const ws = Number(parts[9] || 0);
+      const isPartition =
+        /^(sd[a-z]+|vd[a-z]+|hd[a-z]+|xvd[a-z]+)\d+$/.test(dev) ||
+        /^(nvme\d+n\d+|mmcblk\d+)p\d+$/.test(dev);
+      if (isPartition) {
+        partReadOps += ro;
+        partReadSectors += rs;
+        partWriteOps += wo;
+        partWriteSectors += ws;
+      } else {
+        hasWholeDisk = true;
+        wholeReadOps += ro;
+        wholeReadSectors += rs;
+        wholeWriteOps += wo;
+        wholeWriteSectors += ws;
+      }
     }
+    const readOps = hasWholeDisk ? wholeReadOps : partReadOps;
+    const readSectors = hasWholeDisk ? wholeReadSectors : partReadSectors;
+    const writeOps = hasWholeDisk ? wholeWriteOps : partWriteOps;
+    const writeSectors = hasWholeDisk ? wholeWriteSectors : partWriteSectors;
     return { readBytes: readSectors * 512, writeBytes: writeSectors * 512, readOps, writeOps, scope: 'host' };
   }
 
