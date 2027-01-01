@@ -86,7 +86,7 @@ export function ExportView({ history, nodeId, nodeName, theme }: ExportViewProps
       const blob = await res.blob();
       const disp = res.headers.get('Content-Disposition') || '';
       const fileMatch = /filename="([^"]+)"/.exec(disp);
-      const filename = fileMatch ? fileMatch[1] : `vektor-${nodeId}-${range}.${selectedFormat}`;
+      const filename = fileMatch ? fileMatch[1] : `hdsoft-vector-360-${nodeId}-${range}.${selectedFormat}`;
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -110,7 +110,7 @@ export function ExportView({ history, nodeId, nodeName, theme }: ExportViewProps
               Export telemetry for {nodeName}
             </h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Download raw snapshots and hardware details from this node&apos;s rolling buffer (up to 3,600 samples).
+              Download raw snapshots and hardware details from this node&apos;s rolling buffer (up to 3,600 points).
             </p>
           </div>
 
@@ -234,8 +234,8 @@ export function ExportView({ history, nodeId, nodeName, theme }: ExportViewProps
             <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">Selected window preview</h2>
             <p className="text-xs text-[var(--text-muted)] tabular-nums">
               {filtered.length > 0
-                ? `${formatTimeShort(filtered[0].t)} → ${formatTimeShort(filtered[filtered.length - 1].t)} · ${filtered.length} samples`
-                : 'No samples captured in this range yet.'}
+                ? `${formatTimeShort(filtered[0].t)} → ${formatTimeShort(filtered[filtered.length - 1].t)} · ${filtered.length} points`
+                : 'No telemetry recorded in this range yet.'}
             </p>
           </div>
 

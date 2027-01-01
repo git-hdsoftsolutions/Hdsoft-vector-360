@@ -112,7 +112,7 @@ export function OscilloscopeChart({
   hoverTimestamp = null,
   onHoverTimestamp,
   showLegend = true,
-  emptyText = 'Awaiting telemetry samples…',
+  emptyText = 'Waiting for live telemetry…',
 }: OscilloscopeChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -448,7 +448,7 @@ export function ButterflyNetworkChart({
       ctx.fillStyle = p.tickText;
       ctx.font = '12px "DM Sans", system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Awaiting network samples…', padLeft + plotW / 2, midY - 12);
+      ctx.fillText('Waiting for network telemetry…', padLeft + plotW / 2, midY - 12);
       return;
     }
 

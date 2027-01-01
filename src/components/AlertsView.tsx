@@ -20,7 +20,7 @@ import {
 import { formatRelativeTime, formatTimestampFull } from '../utils/format';
 
 interface AlertsViewProps {
-  latest: TelemetrySample;
+  latest: TelemetrySample | null;
   rules: AlertRule[];
   events: AlertEvent[];
   nodeName: string;
@@ -172,8 +172,12 @@ export function AlertsView({
           <span>{enabledCount} active {enabledCount === 1 ? 'rule' : 'rules'}</span>
           <span className="mx-2">·</span>
           <span>{unackCount} unacknowledged</span>
-          <span className="mx-2">·</span>
-          <span>Live readings shown for {nodeName}</span>
+          {latest && (
+            <>
+              <span className="mx-2">·</span>
+              <span>Live readings shown for {nodeName}</span>
+            </>
+          )}
         </div>
         <button
           type="button"
@@ -277,7 +281,7 @@ export function AlertsView({
                 required
               />
               <span className="mt-1 block font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                Current: {readCurrentMetric(latest, metric).toFixed(1)} {metricUnit(metric)}
+                Current: {latest ? `${readCurrentMetric(latest, metric).toFixed(1)} ${metricUnit(metric)}` : '—'}
               </span>
             </label>
 
@@ -344,9 +348,10 @@ export function AlertsView({
         </div>
         <div className="divide-y divide-[var(--border-hairline)]">
           {rules.map((rule) => {
-            const current = readCurrentMetric(latest, rule.metric);
+            const current = latest ? readCurrentMetric(latest, rule.metric) : null;
             const unit = metricUnit(rule.metric);
-            const pctOfThreshold = rule.threshold > 0 ? Math.min(100, (current / rule.threshold) * 100) : 0;
+            const pctOfThreshold =
+              current !== null && rule.threshold > 0 ? Math.min(100, (current / rule.threshold) * 100) : 0;
             const sevColor = rule.severity === 'critical' ? 'var(--c-red)' : 'var(--c-yellow)';
             return (
               <div
@@ -388,7 +393,7 @@ export function AlertsView({
                       />
                     </div>
                     <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      now {current.toFixed(1)}{unit}
+                      {current !== null ? `now ${current.toFixed(1)}${unit}` : 'no active node'}
                     </span>
                   </div>
                 </div>

@@ -82,7 +82,8 @@ const SECTION_TITLES: Record<NavSection, string> = {
 
 function getInitialTheme(): ThemeMode {
   try {
-    return localStorage.getItem('vektor-theme') === 'light' ? 'light' : 'dark';
+    const saved = localStorage.getItem('hdsoft-vector-360-theme') || localStorage.getItem('vektor-theme');
+    return saved === 'light' ? 'light' : 'dark';
   } catch {
     return 'dark';
   }
@@ -96,9 +97,10 @@ export default function App() {
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
 
-  const [activeNodeId, setActiveNodeId] = useState('local');
-  const activeNodeIdRef = useRef('local');
+  const [activeNodeId, setActiveNodeId] = useState('');
+  const activeNodeIdRef = useRef('');
   const [nodes, setNodes] = useState<ManagedNodeSummary[]>([]);
+  const [localMonitorEnabled, setLocalMonitorEnabled] = useState(false);
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('connecting');
   const [latest, setLatest] = useState<TelemetrySample | null>(null);
@@ -114,7 +116,7 @@ export default function App() {
     if (theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
     try {
-      localStorage.setItem('vektor-theme', theme);
+      localStorage.setItem('hdsoft-vector-360-theme', theme);
     } catch {
       // Ignore storage errors
     }
@@ -167,18 +169,38 @@ export default function App() {
 
     es.addEventListener('init', (msg) => {
       const data = JSON.parse((msg as MessageEvent).data) as TelemetryInitPayload;
-      if (Array.isArray(data.nodes)) setNodes(data.nodes);
-      if (data.latest && activeNodeIdRef.current === data.activeNodeId) setLatest(data.latest);
-      if (Array.isArray(data.history) && activeNodeIdRef.current === data.activeNodeId) setHistory(data.history);
+      const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
+      setNodes(nextNodes);
+      setLocalMonitorEnabled(Boolean(data.localMonitorEnabled));
       if (Array.isArray(data.rules)) setRules(data.rules);
       if (Array.isArray(data.events)) setEvents(data.events);
-      if (Array.isArray(data.processes) && activeNodeIdRef.current === data.activeNodeId) setProcesses(data.processes);
+
+      const resolvedActiveId = data.activeNodeId || nextNodes[0]?.id || '';
+      setActiveNodeId(resolvedActiveId);
+      activeNodeIdRef.current = resolvedActiveId;
+      setLatest(data.latest ?? null);
+      setHistory(Array.isArray(data.history) ? data.history : []);
+      setProcesses(Array.isArray(data.processes) ? data.processes : []);
       setStreamStatus(pausedRef.current ? 'paused' : 'live');
     });
 
     es.addEventListener('nodes', (msg) => {
       const nextNodes = JSON.parse((msg as MessageEvent).data) as ManagedNodeSummary[];
       setNodes(nextNodes);
+      setLocalMonitorEnabled(nextNodes.some((n) => n.id === 'local'));
+      const currentId = activeNodeIdRef.current;
+      if (nextNodes.length === 0) {
+        if (currentId !== '') {
+          setActiveNodeId('');
+          activeNodeIdRef.current = '';
+          setLatest(null);
+          setHistory([]);
+          setProcesses([]);
+        }
+      } else if (!currentId || !nextNodes.some((n) => n.id === currentId)) {
+        const fallbackId = nextNodes[0].id;
+        void selectNode(fallbackId, false);
+      }
     });
 
     es.addEventListener('telemetry', (msg) => {
@@ -225,7 +247,7 @@ export default function App() {
     return () => {
       es.close();
     };
-  }, [pushToast]);
+  }, [pushToast, selectNode]);
 
   const activeNode = useMemo(
     () => nodes.find((n) => n.id === activeNodeId) ?? nodes[0] ?? null,
@@ -260,6 +282,13 @@ export default function App() {
     }
     const result = (await res.json()) as { node: ManagedNodeSummary; token: string };
     setNodes((prev) => (prev.some((n) => n.id === result.node.id) ? prev : [...prev, result.node]));
+    if (!activeNodeIdRef.current) {
+      setActiveNodeId(result.node.id);
+      activeNodeIdRef.current = result.node.id;
+      setLatest(null);
+      setHistory([]);
+      setProcesses([]);
+    }
     return result;
   };
 
@@ -272,8 +301,44 @@ export default function App() {
   const handleDeleteNode = async (nodeId: string) => {
     const res = await fetch(`/api/agents/${encodeURIComponent(nodeId)}`, { method: 'DELETE' });
     if (res.ok) {
-      setNodes((prev) => prev.filter((n) => n.id !== nodeId));
-      if (activeNodeId === nodeId) selectNode('local', false);
+      const remaining = nodes.filter((n) => n.id !== nodeId);
+      setNodes(remaining);
+      if (activeNodeId === nodeId) {
+        if (remaining.length > 0) {
+          void selectNode(remaining[0].id, false);
+        } else {
+          setActiveNodeId('');
+          activeNodeIdRef.current = '';
+          setLatest(null);
+          setHistory([]);
+          setProcesses([]);
+        }
+      }
+    }
+  };
+
+  const handleToggleLocalMonitor = async (enabled: boolean) => {
+    const res = await fetch('/api/local-monitor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) throw new Error('Unable to toggle local host monitor.');
+    const body = (await res.json()) as { localMonitorEnabled: boolean; nodes: ManagedNodeSummary[] };
+    setLocalMonitorEnabled(body.localMonitorEnabled);
+    setNodes(body.nodes);
+    if (body.localMonitorEnabled) {
+      void selectNode('local', false);
+    } else if (activeNodeIdRef.current === 'local') {
+      if (body.nodes.length > 0) {
+        void selectNode(body.nodes[0].id, false);
+      } else {
+        setActiveNodeId('');
+        activeNodeIdRef.current = '';
+        setLatest(null);
+        setHistory([]);
+        setProcesses([]);
+      }
     }
   };
 
@@ -350,7 +415,7 @@ export default function App() {
   };
   const currentStatus = statusMeta[streamStatus];
 
-  const activeNodeName = activeNode?.name ?? 'Primary host';
+  const activeNodeName = activeNode?.name ?? 'No active system';
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex transition-colors duration-150">
@@ -372,9 +437,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleNavigate('overview')}
-            className="font-display text-base font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0"
+            className="font-display text-[15px] font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0"
           >
-            Vektor
+            Hdsoft Vector 360
           </button>
           <button
             type="button"
@@ -394,14 +459,19 @@ export default function App() {
             </span>
             <select
               value={activeNodeId}
+              disabled={nodes.length === 0}
               onChange={(e) => selectNode(e.target.value, false)}
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--c-blue)] focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--c-blue)] focus:outline-none disabled:opacity-60"
             >
-              {nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name} ({n.status})
-                </option>
-              ))}
+              {nodes.length === 0 ? (
+                <option value="">No systems connected</option>
+              ) : (
+                nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name} ({n.status})
+                  </option>
+                ))
+              )}
             </select>
           </label>
         </div>
@@ -456,8 +526,10 @@ export default function App() {
                 up {formatUptime(latest.host.uptimeSeconds)}
               </p>
             </>
+          ) : activeNode ? (
+            <p>{activeNodeName} — waiting for live telemetry</p>
           ) : (
-            <p>{activeNodeName} — awaiting first sample</p>
+            <p>Connect a remote agent or monitor this host to view live metrics.</p>
           )}
         </div>
       </aside>
@@ -517,7 +589,7 @@ export default function App() {
             <span className="font-medium text-[var(--text-secondary)]">{currentStatus.label}</span>
             <span className="text-[var(--border-strong)]">·</span>
             <span className="font-mono tabular-nums text-[var(--text-muted)]">
-              1s sampling · {history.length} samples buffered
+              1s interval · {history.length} data points
             </span>
           </div>
 
@@ -547,20 +619,62 @@ export default function App() {
             <NodesView
               nodes={nodes}
               activeNodeId={activeNodeId}
+              localMonitorEnabled={localMonitorEnabled}
               onSelectNode={(id) => selectNode(id, true)}
               onRegisterNode={handleRegisterNode}
               onRotateToken={handleRotateToken}
               onDeleteNode={handleDeleteNode}
+              onToggleLocalMonitor={handleToggleLocalMonitor}
             />
+          ) : section === 'alerts' ? (
+            <AlertsView
+              latest={latest}
+              rules={rules}
+              events={events}
+              nodeName={activeNodeName}
+              onCreateRule={handleCreateRule}
+              onUpdateRule={handleUpdateRule}
+              onDeleteRule={handleDeleteRule}
+              onTestRule={handleTestRule}
+              onAckEvent={handleAckEvent}
+              onAckAll={handleAckAll}
+              onClearEvents={handleClearEvents}
+            />
+          ) : nodes.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center space-y-3">
+              <Server className="mx-auto h-7 w-7 text-[var(--c-blue)]" />
+              <p className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                No systems connected yet
+              </p>
+              <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
+                Hdsoft Vector 360 does not display pre-seeded or mock metrics. Register a remote Windows, macOS, or Linux system to stream real-time hardware telemetry, or enable monitoring on this host server.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('nodes')}
+                  className="rounded-lg bg-[var(--c-blue)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
+                >
+                  Register remote system
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleLocalMonitor(true)}
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  Monitor this server
+                </button>
+              </div>
+            </div>
           ) : !latest ? (
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center space-y-3">
               <p className="font-display text-sm font-semibold text-[var(--text-primary)]">
-                Awaiting telemetry from {activeNodeName}
+                Waiting for live telemetry from {activeNodeName}
               </p>
               <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
-                Start the Vektor agent script on this system with its issued bearer token, or switch back to Primary host.
+                Start the Hdsoft Vector 360 agent script on this system with its issued bearer token to begin streaming real-time hardware metrics.
               </p>
-              <div className="flex items-center justify-center gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => handleNavigate('nodes')}
@@ -568,13 +682,15 @@ export default function App() {
                 >
                   Open node setup
                 </button>
-                <button
-                  type="button"
-                  onClick={() => selectNode('local', false)}
-                  className="rounded-lg border border-[var(--border-hairline)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  View primary host
-                </button>
+                {localMonitorEnabled && activeNodeId !== 'local' && (
+                  <button
+                    type="button"
+                    onClick={() => void selectNode('local', false)}
+                    className="rounded-lg border border-[var(--border-hairline)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    View host server
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -606,21 +722,6 @@ export default function App() {
                 <NetworkView latest={latest} history={visibleHistory} rules={rules} theme={theme} />
               )}
               {section === 'processes' && <ProcessesView processes={processes} />}
-              {section === 'alerts' && (
-                <AlertsView
-                  latest={latest}
-                  rules={rules}
-                  events={events}
-                  nodeName={activeNodeName}
-                  onCreateRule={handleCreateRule}
-                  onUpdateRule={handleUpdateRule}
-                  onDeleteRule={handleDeleteRule}
-                  onTestRule={handleTestRule}
-                  onAckEvent={handleAckEvent}
-                  onAckAll={handleAckAll}
-                  onClearEvents={handleClearEvents}
-                />
-              )}
               {section === 'export' && (
                 <ExportView history={history} nodeId={activeNodeId} nodeName={activeNodeName} theme={theme} />
               )}

@@ -27,31 +27,24 @@ import type {
   TelemetrySample,
 } from './shared/telemetry.ts';
 import { buildAgentScriptSource } from './shared/agentScript.ts';
+import { TelemetryDatabase, type RegisteredAgentRecord } from './server/db.ts';
 
 const execFileAsync = promisify(execFile);
 
 const PORT = Number(process.env.PORT || 3000);
-const isProduction = process.env.NODE_ENV === 'production';
+const isProduction =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_PROJECT_ID);
 const MAX_HISTORY_SAMPLES = 3600;
 const MAX_ALERT_EVENTS = 250;
 const SAMPLE_INTERVAL_MS = 1000;
 const LOCAL_NODE_ID = 'local';
 const NODE_STALE_MS = 12_000;
 const NODE_OFFLINE_MS = 30_000;
-const STORE_DIR = path.resolve(process.cwd(), '.data');
-const STORE_FILE = path.join(STORE_DIR, 'vektor-store.json');
-
-interface RegisteredAgentRecord {
-  id: string;
-  name: string;
-  role: string;
-  location: string;
-  tokenHash: string;
-  tokenPrefix: string;
-  createdAt: number;
-  lastSeenAt: number;
-  agentVersion?: string;
-}
+const STORE_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), '.data'));
+const DB_PATH = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.env.SQLITE_DB_PATH)
+  : path.join(STORE_DIR, 'hdsoft-vector-360.db');
 
 interface PersistedStore {
   rules: AlertRule[];
@@ -180,109 +173,38 @@ function safeStr(val: unknown, maxLen: number, fallback = ''): string {
   return val.trim().slice(0, maxLen);
 }
 
-function createDefaultRules(): AlertRule[] {
-  const now = Date.now();
-  return [
-    {
-      id: 'rule-cpu-warn',
-      name: 'High CPU load',
-      metric: 'cpuPercent',
-      operator: '>=',
-      threshold: 75,
-      durationSec: 5,
-      cooldownSec: 60,
-      severity: 'warning',
-      enabled: true,
-      createdAt: now,
-      description: 'Triggers when aggregate processor utilization stays above 75% for 5 seconds.',
-    },
-    {
-      id: 'rule-cpu-crit',
-      name: 'Critical CPU saturation',
-      metric: 'cpuPercent',
-      operator: '>=',
-      threshold: 92,
-      durationSec: 3,
-      cooldownSec: 45,
-      severity: 'critical',
-      enabled: true,
-      createdAt: now,
-      description: 'Immediate alert when sustained processor demand reaches saturation.',
-    },
-    {
-      id: 'rule-mem-warn',
-      name: 'Memory pressure',
-      metric: 'memoryPercent',
-      operator: '>=',
-      threshold: 85,
-      durationSec: 5,
-      cooldownSec: 120,
-      severity: 'warning',
-      enabled: true,
-      createdAt: now,
-      description: 'Monitors committed RAM utilization approaching system limit.',
-    },
-    {
-      id: 'rule-disk-crit',
-      name: 'Root volume nearing capacity',
-      metric: 'diskUsedPercent',
-      operator: '>=',
-      threshold: 90,
-      durationSec: 10,
-      cooldownSec: 300,
-      severity: 'critical',
-      enabled: true,
-      createdAt: now,
-      description: 'Warns before primary mounted filesystem runs out of free space.',
-    },
-    {
-      id: 'rule-net-rx',
-      name: 'Elevated ingress traffic',
-      metric: 'netRxBps',
-      operator: '>',
-      threshold: 10240,
-      durationSec: 3,
-      cooldownSec: 60,
-      severity: 'warning',
-      enabled: true,
-      createdAt: now,
-      description: 'Detects sustained network receive bursts exceeding 10 MB/s.',
-    },
-  ];
-}
+const telemetryDb = new TelemetryDatabase(DB_PATH);
+const store: PersistedStore = {
+  rules: telemetryDb.listRules(),
+  events: telemetryDb.listEvents(MAX_ALERT_EVENTS),
+  agents: telemetryDb.listAgents(),
+};
 
-function loadStore(): PersistedStore {
-  try {
-    if (fs.existsSync(STORE_FILE)) {
-      const raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')) as Partial<PersistedStore>;
-      return {
-        rules: Array.isArray(raw.rules) && raw.rules.length > 0 ? raw.rules : createDefaultRules(),
-        events: Array.isArray(raw.events) ? raw.events.slice(0, MAX_ALERT_EVENTS) : [],
-        agents: Array.isArray(raw.agents) ? raw.agents : [],
-      };
-    }
-  } catch {
-    // Fall back to defaults
-  }
-  const initial: PersistedStore = { rules: createDefaultRules(), events: [], agents: [] };
-  saveStore(initial);
-  return initial;
-}
+let localMonitorEnabled =
+  process.env.MONITOR_LOCAL_HOST === 'true' ||
+  telemetryDb.getSetting('local_monitor_enabled') === 'true';
 
-function saveStore(data: PersistedStore): void {
-  try {
-    if (!fs.existsSync(STORE_DIR)) {
-      fs.mkdirSync(STORE_DIR, { recursive: true });
+function hydrateNodeStatesFromDb(): void {
+  const nodeIds = localMonitorEnabled
+    ? [LOCAL_NODE_ID, ...store.agents.map((a) => a.id)]
+    : store.agents.map((a) => a.id);
+  for (const nodeId of nodeIds) {
+    const rt = ensureNodeState(nodeId);
+    rt.history = telemetryDb.loadTelemetryHistory(nodeId, MAX_HISTORY_SAMPLES);
+    const snap = telemetryDb.loadNodeSnapshot(nodeId);
+    rt.latest = snap.latest;
+    rt.processes = snap.processes;
+    if (nodeId === LOCAL_NODE_ID) {
+      rt.lastSeenAt = snap.latest?.timestamp ?? 0;
+    } else {
+      const agent = store.agents.find((a) => a.id === nodeId);
+      rt.lastSeenAt = agent?.lastSeenAt || snap.latest?.timestamp || 0;
+      rt.agentVersion = agent?.agentVersion;
     }
-    const tmpFile = `${STORE_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpFile, STORE_FILE);
-  } catch {
-    // Non-fatal on read-only FS
   }
 }
 
-const store: PersistedStore = loadStore();
+hydrateNodeStatesFromDb();
 
 function safeReadText(filePath: string): string | null {
   try {
@@ -961,7 +883,7 @@ function evaluateAlerts(sample: TelemetrySample, nodeName: string): AlertEvent[]
       };
       store.events.unshift(event);
       if (store.events.length > MAX_ALERT_EVENTS) store.events.length = MAX_ALERT_EVENTS;
-      saveStore(store);
+      telemetryDb.insertEvent(event, MAX_ALERT_EVENTS);
       triggered.push(event);
     }
   }
@@ -1007,14 +929,16 @@ function computeNodeStatus(kind: 'local' | 'agent', lastSeenAt: number): NodeSta
 }
 
 function buildNodesSummary(): ManagedNodeSummary[] {
-  const localState = ensureNodeState(LOCAL_NODE_ID);
-  const localSample = localState.latest;
-  const list: ManagedNodeSummary[] = [
-    {
+  const list: ManagedNodeSummary[] = [];
+
+  if (localMonitorEnabled) {
+    const localState = ensureNodeState(LOCAL_NODE_ID);
+    const localSample = localState.latest;
+    list.push({
       id: LOCAL_NODE_ID,
-      name: 'Primary host',
+      name: `Host (${os.hostname()})`,
       role: 'Control server',
-      location: 'Local node',
+      location: 'Local host',
       kind: 'local',
       status: 'online',
       createdAt: serverStartedAt,
@@ -1036,8 +960,8 @@ function buildNodesSummary(): ManagedNodeSummary[] {
       uptimeSeconds: localSample?.host.uptimeSeconds ?? Math.floor(os.uptime()),
       ipAddresses: localSample?.hardware.ipAddresses ?? [],
       agentVersion: 'local',
-    },
-  ];
+    });
+  }
 
   for (const agent of store.agents) {
     const rt = nodeStates.get(agent.id);
@@ -1416,6 +1340,7 @@ function sanitizeAgentTelemetry(nodeId: string, body: unknown): { sample: Teleme
 }
 
 let samplingInFlight = false;
+let localTickCount = 0;
 async function runTick() {
   if (samplingInFlight) return;
   samplingInFlight = true;
@@ -1428,6 +1353,12 @@ async function runTick() {
     const point = toCompactPoint(sample);
     localState.history.push(point);
     if (localState.history.length > MAX_HISTORY_SAMPLES) localState.history.shift();
+
+    telemetryDb.insertTelemetrySample(LOCAL_NODE_ID, point, MAX_HISTORY_SAMPLES);
+    localTickCount += 1;
+    if (localTickCount === 1 || localTickCount % 5 === 0) {
+      telemetryDb.saveNodeSnapshot(LOCAL_NODE_ID, sample, cachedProcesses);
+    }
 
     const newAlerts = evaluateAlerts(sample, 'Primary host');
     if (sseClients.size > 0) {
@@ -1447,16 +1378,80 @@ async function runTick() {
   }
 }
 
-async function startServer() {
+let localTimer: NodeJS.Timeout | null = null;
+
+async function startLocalMonitor(): Promise<void> {
+  if (localTimer) return;
   await runTick();
   await new Promise((resolve) => setTimeout(resolve, 250));
   await runTick();
+  localTimer = setInterval(runTick, SAMPLE_INTERVAL_MS);
+  localTimer.unref();
+}
 
-  const timer = setInterval(runTick, SAMPLE_INTERVAL_MS);
-  timer.unref();
+function stopLocalMonitor(): void {
+  if (localTimer) {
+    clearInterval(localTimer);
+    localTimer = null;
+  }
+  localTickCount = 0;
+  prevCpuTotal = null;
+  prevCpuCores = new Map();
+  prevNetCounters = new Map();
+  prevIoCounter = null;
+  prevSampleTs = 0;
+  nodeStates.delete(LOCAL_NODE_ID);
+  telemetryDb.clearNodeData(LOCAL_NODE_ID);
+}
+
+async function startServer() {
+  if (localMonitorEnabled) {
+    await startLocalMonitor();
+  }
 
   const app = express();
+  app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '512kb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'healthy',
+      storage: 'sqlite',
+      localMonitorEnabled,
+      startedAt: serverStartedAt,
+      uptimeSeconds: Math.floor((Date.now() - serverStartedAt) / 1000),
+      nodeCount: buildNodesSummary().length,
+    });
+  });
+
+  app.post('/api/local-monitor', async (req, res) => {
+    const enabled = Boolean(req.body && typeof req.body === 'object' ? (req.body as { enabled?: unknown }).enabled : false);
+    localMonitorEnabled = enabled;
+    telemetryDb.setSetting('local_monitor_enabled', enabled ? 'true' : 'false');
+    if (enabled) {
+      await startLocalMonitor();
+      const rt = ensureNodeState(LOCAL_NODE_ID);
+      if (sseClients.size > 0 && rt.latest) {
+        broadcastSse('telemetry', {
+          nodeId: LOCAL_NODE_ID,
+          sample: rt.latest,
+          point: toCompactPoint(rt.latest),
+          processes: rt.processes,
+        });
+      }
+    } else {
+      stopLocalMonitor();
+    }
+    const nodes = buildNodesSummary();
+    broadcastSse('nodes', nodes);
+    res.json({ localMonitorEnabled, nodes });
+  });
 
   // SSE stream (all nodes summary + per-node telemetry)
   app.get('/api/telemetry/stream', (req, res) => {
@@ -1466,15 +1461,18 @@ async function startServer() {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const localState = ensureNodeState(LOCAL_NODE_ID);
+    const nodes = buildNodesSummary();
+    const initialNodeId = localMonitorEnabled ? LOCAL_NODE_ID : nodes[0]?.id ?? '';
+    const initialState = initialNodeId ? ensureNodeState(initialNodeId) : null;
     const initPayload = {
-      activeNodeId: LOCAL_NODE_ID,
-      nodes: buildNodesSummary(),
-      latest: localState.latest,
-      history: getHistoryForRange(LOCAL_NODE_ID, '1h'),
+      activeNodeId: initialNodeId,
+      localMonitorEnabled,
+      nodes,
+      latest: initialState?.latest ?? null,
+      history: initialNodeId ? getHistoryForRange(initialNodeId, '1h') : [],
       rules: store.rules,
       events: store.events,
-      processes: localState.processes,
+      processes: initialState?.processes ?? [],
       serverStartedAt,
     };
     res.write(`event: init\ndata: ${JSON.stringify(initPayload)}\n\n`);
@@ -1497,18 +1495,18 @@ async function startServer() {
 
   // Agentic multi-node endpoints
   app.get('/api/agents', (_req, res) => {
-    res.json({ nodes: buildNodesSummary() });
+    res.json({ nodes: buildNodesSummary(), localMonitorEnabled });
   });
 
   app.get('/api/agents/script', (_req, res) => {
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="vektor-agent.mjs"');
+    res.setHeader('Content-Disposition', 'attachment; filename="hdsoft-vector-360-agent.mjs"');
     res.send(buildAgentScriptSource());
   });
 
   app.get('/api/agents/:id/snapshot', (req, res) => {
     const nodeId = req.params.id;
-    const isLocal = nodeId === LOCAL_NODE_ID;
+    const isLocal = nodeId === LOCAL_NODE_ID && localMonitorEnabled;
     const exists = isLocal || store.agents.some((a) => a.id === nodeId);
     if (!exists) {
       res.status(404).json({ error: 'Registered node not found.' });
@@ -1544,7 +1542,7 @@ async function startServer() {
       lastSeenAt: 0,
     };
     store.agents.push(record);
-    saveStore(store);
+    telemetryDb.insertAgent(record);
     ensureNodeState(record.id);
     broadcastSse('nodes', buildNodesSummary());
 
@@ -1564,7 +1562,7 @@ async function startServer() {
     const { token, tokenHash, tokenPrefix } = generateAgentToken();
     agent.tokenHash = tokenHash;
     agent.tokenPrefix = tokenPrefix;
-    saveStore(store);
+    telemetryDb.updateAgentToken(agent.id, tokenHash, tokenPrefix);
     broadcastSse('nodes', buildNodesSummary());
     res.json({ id: agent.id, tokenPrefix, token });
   });
@@ -1581,7 +1579,7 @@ async function startServer() {
     }
     store.agents.splice(idx, 1);
     nodeStates.delete(req.params.id);
-    saveStore(store);
+    telemetryDb.deleteAgent(req.params.id);
     broadcastSse('nodes', buildNodesSummary());
     res.json({ deleted: true, id: req.params.id });
   });
@@ -1617,6 +1615,10 @@ async function startServer() {
     const point = toCompactPoint(parsed.sample);
     rt.history.push(point);
     if (rt.history.length > MAX_HISTORY_SAMPLES) rt.history.shift();
+
+    telemetryDb.updateAgentHeartbeat(agent.id, parsed.sample.timestamp, parsed.agentVersion);
+    telemetryDb.insertTelemetrySample(agent.id, point, MAX_HISTORY_SAMPLES);
+    telemetryDb.saveNodeSnapshot(agent.id, parsed.sample, parsed.processes);
 
     const newAlerts = evaluateAlerts(parsed.sample, agent.name);
     if (sseClients.size > 0) {
@@ -1667,7 +1669,7 @@ async function startServer() {
       createdAt: Date.now(),
     };
     store.rules.unshift(newRule);
-    saveStore(store);
+    telemetryDb.insertRule(newRule);
     broadcastSse('rules', store.rules);
     res.status(201).json(newRule);
   });
@@ -1691,7 +1693,7 @@ async function startServer() {
         if (k.endsWith(`:${updated.id}`)) ruleEvalStates.delete(k);
       }
     }
-    saveStore(store);
+    telemetryDb.updateRule(updated);
     broadcastSse('rules', store.rules);
     res.json(updated);
   });
@@ -1703,7 +1705,7 @@ async function startServer() {
       return;
     }
     store.rules.splice(idx, 1);
-    saveStore(store);
+    telemetryDb.deleteRule(req.params.id);
     broadcastSse('rules', store.rules);
     res.json({ deleted: true, id: req.params.id });
   });
@@ -1714,11 +1716,13 @@ async function startServer() {
       res.status(404).json({ error: 'Alert rule not found.' });
       return;
     }
-    const nodeId = typeof req.body?.nodeId === 'string' ? req.body.nodeId : LOCAL_NODE_ID;
-    const nodeObj = buildNodesSummary().find((n) => n.id === nodeId);
-    const rtSample = ensureNodeState(nodeId).latest ?? ensureNodeState(LOCAL_NODE_ID).latest;
+    const rawNodeId = typeof req.body?.nodeId === 'string' && req.body.nodeId.trim() ? req.body.nodeId.trim() : '';
+    const nodeSummary = buildNodesSummary();
+    const nodeObj = (rawNodeId ? nodeSummary.find((n) => n.id === rawNodeId) : undefined) ?? nodeSummary[0];
+    const nodeId = nodeObj?.id ?? 'unassigned';
+    const rtSample = nodeObj ? nodeStates.get(nodeObj.id)?.latest : undefined;
     const currentValue = rtSample ? getMetricValue(rtSample, rule.metric) : rule.threshold;
-    const nodeName = nodeObj?.name ?? 'Primary host';
+    const nodeName = nodeObj?.name ?? 'System';
 
     const event: AlertEvent = {
       id: crypto.randomUUID(),
@@ -1738,7 +1742,7 @@ async function startServer() {
     };
     store.events.unshift(event);
     if (store.events.length > MAX_ALERT_EVENTS) store.events.length = MAX_ALERT_EVENTS;
-    saveStore(store);
+    telemetryDb.insertEvent(event, MAX_ALERT_EVENTS);
     broadcastSse('alert', event);
     res.status(201).json(event);
   });
@@ -1755,7 +1759,7 @@ async function startServer() {
     }
     evt.acknowledged = true;
     evt.acknowledgedAt = Date.now();
-    saveStore(store);
+    telemetryDb.ackEvent(evt.id, evt.acknowledgedAt);
     broadcastSse('events', store.events);
     res.json(evt);
   });
@@ -1768,14 +1772,14 @@ async function startServer() {
         evt.acknowledgedAt = now;
       }
     }
-    saveStore(store);
+    telemetryDb.ackAllEvents(now);
     broadcastSse('events', store.events);
     res.json({ ok: true, count: store.events.length });
   });
 
   app.delete('/api/alerts/events', (_req, res) => {
     store.events = [];
-    saveStore(store);
+    telemetryDb.clearEvents();
     broadcastSse('events', store.events);
     res.json({ cleared: true });
   });
@@ -1795,7 +1799,7 @@ async function startServer() {
 
     if (format === 'json') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="vektor-${nodeId}-${range}-${stamp}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="hdsoft-vector-360-${nodeId}-${range}-${stamp}.json"`);
       res.send(
         JSON.stringify(
           {
@@ -1863,15 +1867,24 @@ async function startServer() {
     }
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="vektor-${nodeId}-${range}-${stamp}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="hdsoft-vector-360-${nodeId}-${range}-${stamp}.csv"`);
     res.send(lines.join('\n'));
   });
 
   if (isProduction) {
     const distPath = path.resolve(process.cwd(), 'dist');
+    const indexHtmlPath = path.join(distPath, 'index.html');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API endpoint not found.' });
+        return;
+      }
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(503).send('Frontend build not found. Run npm run build.');
+        return;
+      }
+      res.sendFile(indexHtmlPath);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
@@ -1882,12 +1895,37 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Vektor telemetry hub listening on http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Hdsoft Vector 360 telemetry hub listening on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down Hdsoft Vector 360...`);
+    if (localTimer) clearInterval(localTimer);
+    for (const client of sseClients) {
+      try {
+        client.end();
+      } catch {
+        // Ignore closed socket
+      }
+    }
+    sseClients.clear();
+    if (localMonitorEnabled) {
+      const localState = nodeStates.get(LOCAL_NODE_ID);
+      if (localState?.latest) {
+        telemetryDb.saveNodeSnapshot(LOCAL_NODE_ID, localState.latest, localState.processes);
+      }
+    }
+    telemetryDb.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 4000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start Vektor server:', err);
+  console.error('Failed to start Hdsoft Vector 360 server:', err);
   process.exit(1);
 });

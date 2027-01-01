@@ -17,10 +17,12 @@ import { formatBytes, formatRate, formatRelativeTime, formatUptime } from '../ut
 interface NodesViewProps {
   nodes: ManagedNodeSummary[];
   activeNodeId: string;
+  localMonitorEnabled: boolean;
   onSelectNode: (nodeId: string) => void;
   onRegisterNode: (input: { name: string; role: string; location: string }) => Promise<{ node: ManagedNodeSummary; token: string }>;
   onRotateToken: (nodeId: string) => Promise<{ id: string; tokenPrefix: string; token: string }>;
   onDeleteNode: (nodeId: string) => Promise<void>;
+  onToggleLocalMonitor: (enabled: boolean) => Promise<void>;
 }
 
 const STATUS_STYLE: Record<NodeStatus, { label: string; colorVar: string }> = {
@@ -32,16 +34,19 @@ const STATUS_STYLE: Record<NodeStatus, { label: string; colorVar: string }> = {
 export function NodesView({
   nodes,
   activeNodeId,
+  localMonitorEnabled,
   onSelectNode,
   onRegisterNode,
   onRotateToken,
   onDeleteNode,
+  onToggleLocalMonitor,
 }: NodesViewProps) {
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
-  const [role, setRole] = useState('Application server');
-  const [location, setLocation] = useState('Remote');
+  const [role, setRole] = useState('');
+  const [location, setLocation] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [togglingLocal, setTogglingLocal] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [issuedCreds, setIssuedCreds] = useState<{
@@ -85,11 +90,22 @@ export function NodesView({
         token: result.token,
       });
       setName('');
+      setRole('');
+      setLocation('');
       setShowForm(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to register system.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleToggleLocal = async () => {
+    setTogglingLocal(true);
+    try {
+      await onToggleLocalMonitor(!localMonitorEnabled);
+    } finally {
+      setTogglingLocal(false);
     }
   };
 
@@ -104,10 +120,10 @@ export function NodesView({
 
   const launchCommand = issuedCreds
     ? shellTab === 'powershell'
-      ? `Invoke-WebRequest -Uri "${serverOrigin}/api/agents/script" -OutFile vektor-agent.mjs; node vektor-agent.mjs --url="${serverOrigin}" --node="${issuedCreds.nodeId}" --token="${issuedCreds.token}"`
+      ? `Invoke-WebRequest -Uri "${serverOrigin}/api/agents/script" -OutFile hdsoft-vector-360-agent.mjs; node hdsoft-vector-360-agent.mjs --url="${serverOrigin}" --node="${issuedCreds.nodeId}" --token="${issuedCreds.token}"`
       : shellTab === 'cmd'
-      ? `node vektor-agent.mjs --url="${serverOrigin}" --node="${issuedCreds.nodeId}" --token="${issuedCreds.token}"`
-      : `curl -fsSL "${serverOrigin}/api/agents/script" -o vektor-agent.mjs && node vektor-agent.mjs --url="${serverOrigin}" --node="${issuedCreds.nodeId}" --token="${issuedCreds.token}"`
+      ? `node hdsoft-vector-360-agent.mjs --url="${serverOrigin}" --node="${issuedCreds.nodeId}" --token="${issuedCreds.token}"`
+      : `curl -fsSL "${serverOrigin}/api/agents/script" -o hdsoft-vector-360-agent.mjs && node hdsoft-vector-360-agent.mjs --url="${serverOrigin}" --node="${issuedCreds.nodeId}" --token="${issuedCreds.token}"`
     : '';
 
   const onlineCount = nodes.filter((n) => n.status === 'online').length;
@@ -124,7 +140,24 @@ export function NodesView({
           <span>Push telemetry over authenticated bearer tokens</span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={togglingLocal}
+            onClick={handleToggleLocal}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+              localMonitorEnabled
+                ? 'border-[var(--c-orange)]/50 bg-[var(--c-orange)]/10 text-[var(--c-orange)] hover:bg-[var(--c-orange)]/15'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Server className="h-3.5 w-3.5" />
+            {togglingLocal
+              ? 'Updating…'
+              : localMonitorEnabled
+              ? 'Stop host monitor'
+              : 'Monitor this server'}
+          </button>
           <button
             type="button"
             onClick={() => copyText('script', buildAgentScriptSource())}
@@ -141,7 +174,7 @@ export function NodesView({
               const url = URL.createObjectURL(blob);
               const a = document.createElement('a');
               a.href = url;
-              a.download = 'vektor-agent.mjs';
+              a.download = 'hdsoft-vector-360-agent.mjs';
               document.body.appendChild(a);
               a.click();
               a.remove();
@@ -251,9 +284,9 @@ export function NodesView({
               </button>
             </div>
             <p className="text-[11px] text-[var(--text-muted)]">
-              1. Click <strong className="font-medium text-[var(--text-primary)]">Download agent</strong> above to save <code className="font-mono">vektor-agent.mjs</code> via your browser (required for private preview URLs so <code className="font-mono">curl</code> doesn&apos;t save a login HTML page).
+              1. Click <strong className="font-medium text-[var(--text-primary)]">Download agent</strong> above to save <code className="font-mono">hdsoft-vector-360-agent.mjs</code> via your browser (required for private preview URLs so <code className="font-mono">curl</code> doesn&apos;t save a login HTML page).
               <br />
-              2. Run this command from the folder containing <code className="font-mono">vektor-agent.mjs</code>:
+              2. Run this command from the folder containing <code className="font-mono">hdsoft-vector-360-agent.mjs</code>:
             </p>
             <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {launchCommand}
@@ -277,7 +310,7 @@ export function NodesView({
                 Register remote system
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Creates an authenticated slot for an external Linux, macOS, or Windows node running the Vektor agent.
+                Creates an authenticated slot for an external Linux, macOS, or Windows node running the Hdsoft Vector 360 agent.
               </p>
             </div>
             <button
@@ -346,8 +379,38 @@ export function NodesView({
       )}
 
       {/* Fleet Inventory Grid */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {nodes.map((node) => {
+      {nodes.length === 0 ? (
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center space-y-3">
+          <Server className="mx-auto h-7 w-7 text-[var(--c-blue)]" />
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+            No systems registered yet
+          </h2>
+          <p className="mx-auto max-w-md text-xs leading-relaxed text-[var(--text-muted)]">
+            Register an external Linux, macOS, or Windows machine to stream its live hardware telemetry, or enable monitoring on this host server.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowForm(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--c-blue)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Register remote system
+            </button>
+            <button
+              type="button"
+              disabled={togglingLocal}
+              onClick={handleToggleLocal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              <Server className="h-3.5 w-3.5" />
+              Monitor this server
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          {nodes.map((node) => {
           const st = STATUS_STYLE[node.status];
           const isActive = node.id === activeNodeId;
           return (
@@ -470,8 +533,9 @@ export function NodesView({
               </div>
             </article>
           );
-        })}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   );
 }

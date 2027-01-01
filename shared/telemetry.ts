@@ -326,8 +326,9 @@ export type NavSection =
 
 export interface TelemetryInitPayload {
   activeNodeId: string;
+  localMonitorEnabled: boolean;
   nodes: ManagedNodeSummary[];
-  latest: TelemetrySample;
+  latest: TelemetrySample | null;
   history: CompactHistoryPoint[];
   rules: AlertRule[];
   events: AlertEvent[];
