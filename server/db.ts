@@ -126,18 +126,15 @@ function resolveWritableDbPath(preferredPath: string): string {
         fs.accessSync(candidate, fs.constants.W_OK);
       }
       if (candidate !== path.resolve(preferredPath)) {
-        console.warn(
-          `[db] Path "${preferredPath}" is not writable; using fallback SQLite path "${candidate}".`,
-        );
+        console.log(`[db] Using writable SQLite path "${candidate}".`);
       }
       return candidate;
-    } catch (err) {
-      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : 'ERR';
-      console.warn(`[db] Cannot use SQLite path "${candidate}" (${code}); trying fallback.`);
+    } catch {
+      // Directory/file is not writable in this environment; try next fallback path.
     }
   }
 
-  console.warn('[db] No writable filesystem path available; falling back to in-memory SQLite.');
+  console.log('[db] Using in-memory SQLite storage.');
   return ':memory:';
 }
 
